@@ -1,0 +1,113 @@
+name: check
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  api-commit:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          persist-credentials: false
+      - name: Record a fake address
+        run: echo "export const address = \"$GITHUB_RUN_ID-api\";" > addr.ts
+      - name: Commit step copied from the deploy workflow
+        env:
+          NETWORK: preprod
+          TAG: api-${{ github.run_id }}
+          ADDRESS: 0123abcd
+          INITIALISED: "true"
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          branch="deploy/record-$NETWORK-$TAG"
+          # The branch and commit go through the GitHub API, not git push: the
+          # org ruleset requires signed commits on every branch, and GitHub
+          # signs commits made with createCommitOnBranch.
+          head="$(git rev-parse HEAD)"
+          gh api "repos/$REPOSITORY/git/refs" -f ref="refs/heads/$branch" -f sha="$head" > /dev/null
+          base64 -w0 addr.ts > "$RUNNER_TEMP/contents.b64"
+          # The $ names are GraphQL variables, not shell expansions.
+          # shellcheck disable=SC2016
+          gh api graphql \
+            -f query='mutation($repo: String!, $branch: String!, $head: GitObjectID!, $msg: String!, $path: String!, $contents: Base64String!) { createCommitOnBranch(input: { branch: { repositoryNameWithOwner: $repo, branchName: $branch }, expectedHeadOid: $head, message: { headline: $msg }, fileChanges: { additions: [{ path: $path, contents: $contents }] } }) { commit { oid } } }' \
+            -f repo="$REPOSITORY" -f branch="$branch" -f head="$head" \
+            -f msg="record the $NETWORK erc20-vault contract address from $TAG" \
+            -f path=addr.ts -F contents=@"$RUNNER_TEMP/contents.b64" > /dev/null
+          if [ "$INITIALISED" = true ]; then
+            outcome="Deployed and initialised the erc20-vault on \`$NETWORK\` at \`$TAG\`."
+          else
+            outcome="Deployed the erc20-vault on \`$NETWORK\` at \`$TAG\` with every circuit installed, but its initialise FAILED (see the deploy job). Before merging, finish it from a checkout of the same tag: \`MIDNIGHT_VAULT_CONTRACT_ADDRESS=$ADDRESS yarn initialise:erc20-vault\`."
+          fi
+          body="$(cat <<EOF
+          $outcome
+
+          Address: \`$ADDRESS\`
+
+          Opened by the erc20-vault-deploy workflow. A PR from GITHUB_TOKEN does not trigger CI: close and reopen this PR (or push to its branch) to run the checks before merging.
+          EOF
+          )"
+          url="$(gh pr create --base dev --head "$branch" \
+            --title "record the $NETWORK erc20-vault contract address ($TAG)" \
+            --body "$body")"
+          {
+            echo "### address-recording PR"
+            echo ""
+            echo "$url"
+          } >> "$GITHUB_STEP_SUMMARY"
+  plain-push:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          persist-credentials: false
+      - name: Record a fake address
+        run: echo "export const address = \"$GITHUB_RUN_ID-push\";" > addr.ts
+      - name: Commit step copied from the deploy workflow
+        env:
+          NETWORK: preprod
+          TAG: push-${{ github.run_id }}
+          ADDRESS: 0123abcd
+          INITIALISED: "true"
+          GITHUB_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          branch="deploy/record-$NETWORK-$TAG"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -b "$branch"
+          git add addr.ts
+          git commit -m "record the $NETWORK erc20-vault contract address from $TAG"
+          git push "https://x-access-token:$GITHUB_TOKEN@github.com/$REPOSITORY.git" "$branch"
+          if [ "$INITIALISED" = true ]; then
+            outcome="Deployed and initialised the erc20-vault on \`$NETWORK\` at \`$TAG\`."
+          else
+            outcome="Deployed the erc20-vault on \`$NETWORK\` at \`$TAG\` with every circuit installed, but its initialise FAILED (see the deploy job). Before merging, finish it from a checkout of the same tag: \`MIDNIGHT_VAULT_CONTRACT_ADDRESS=$ADDRESS yarn initialise:erc20-vault\`."
+          fi
+          body="$(cat <<EOF
+          $outcome
+
+          Address: \`$ADDRESS\`
+
+          Opened by the erc20-vault-deploy workflow. A PR from GITHUB_TOKEN does not trigger CI: close and reopen this PR (or push to its branch) to run the checks before merging.
+          EOF
+          )"
+          url="$(gh pr create --base dev --head "$branch" \
+            --title "record the $NETWORK erc20-vault contract address ($TAG)" \
+            --body "$body")"
+          {
+            echo "### address-recording PR"
+            echo ""
+            echo "$url"
+          } >> "$GITHUB_STEP_SUMMARY"
